@@ -1,5 +1,7 @@
 # ANDLINE PlayerPoints
 
+[Скачать JAR](https://raw.githubusercontent.com/ZinovevAndline/AndlinePlayerPoints/main/dist/AndlinePlayerPoints-3.3.0-andline.1.jar) · [SHA-256](dist/SHA256SUMS)
+
 Форк [PlayerPoints 3.3.0](https://github.com/Rosewood-Development/PlayerPoints/tree/c88162a69d98ee8714fd85a61c0d51faa6c74e2c) для ANDLINE, декабрь 2026. Оригинальные авторы — Esophose и Black_ixx. Лицензия [GPL-3.0](LICENSE). Изменения находятся в ветке `main`.
 
 Внутреннее имя плагина остаётся `PlayerPoints`. Сохранены основной класс, путь к конфигурации, PlayerPointsAPI, события, права, команды, Vault, Treasury и PlaceholderAPI. Справка `/points help` и `/points version` указывают авторство форка.
