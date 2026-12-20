@@ -11,7 +11,6 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import org.black_ixx.playerpoints.PlayerPoints;
 import org.black_ixx.playerpoints.manager.DataManager;
-import org.black_ixx.playerpoints.manager.LocaleManager;
 import org.black_ixx.playerpoints.util.PointsUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
@@ -25,26 +24,36 @@ public class GiveAllCommand extends BasePointsCommand {
 
     @RoseExecutable
     public void execute(CommandContext context, Integer amount, String includeOffline, String silentFlag) {
+        CommandSender sender = context.getSender();
+        if (amount <= 0) {
+            this.localeManager.sendCommandMessage(sender, "invalid-amount");
+            return;
+        }
+        List<UUID> playerIds = Bukkit.getOnlinePlayers().stream().map(Player::getUniqueId).collect(Collectors.toList());
         this.rosePlugin.getScheduler().runTaskAsync(() -> {
+            List<UUID> credited = new java.util.ArrayList<>();
+            boolean complete;
             if (includeOffline != null) {
-                this.rosePlugin.getManager(DataManager.class).offsetAllPoints(amount);
+                complete = this.rosePlugin.getManager(DataManager.class).offsetAllPoints(amount);
+                if (complete) credited.addAll(playerIds);
             } else {
-                List<UUID> playerIds = Bukkit.getOnlinePlayers().stream().map(Player::getUniqueId).collect(Collectors.toList());
-                this.api.giveAll(playerIds, amount);
+                for (UUID id : playerIds)
+                    if (this.api.give(id, amount)) credited.add(id);
+                complete = credited.size() == playerIds.size();
             }
-
-            CommandSender sender = context.getSender();
-            if (silentFlag == null) {
-                for (Player player : Bukkit.getOnlinePlayers()) {
-                    this.localeManager.sendCommandMessage(player, "command-give-received", StringPlaceholders.builder("amount", PointsUtils.formatPoints(amount))
-                            .add("currency", this.localeManager.getCurrencyName(amount))
-                            .build());
+            this.rosePlugin.getScheduler().runTask(() -> {
+                if (!complete) sender.sendMessage("§dANDLINE §8· §fНе все начисления прошли. Проверьте балансы перед повтором.");
+                if (silentFlag != null) return;
+                for (UUID id : credited) {
+                    Player player = Bukkit.getPlayer(id);
+                    if (player != null)
+                        this.localeManager.sendCommandMessage(player, "command-give-received", StringPlaceholders.builder("amount", PointsUtils.formatPoints(amount))
+                                .add("currency", this.localeManager.getCurrencyName(amount)).build());
                 }
-
-                this.localeManager.sendCommandMessage(sender, "command-giveall-success", StringPlaceholders.builder("amount", PointsUtils.formatPoints(amount))
-                        .add("currency", this.localeManager.getCurrencyName(amount))
-                        .build());
-            }
+                if (complete)
+                    this.localeManager.sendCommandMessage(sender, "command-giveall-success", StringPlaceholders.builder("amount", PointsUtils.formatPoints(amount))
+                            .add("currency", this.localeManager.getCurrencyName(amount)).build());
+            });
         });
     }
 

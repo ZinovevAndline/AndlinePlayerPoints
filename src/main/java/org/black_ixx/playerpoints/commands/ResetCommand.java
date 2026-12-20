@@ -1,6 +1,5 @@
 package org.black_ixx.playerpoints.commands;
 
-import dev.rosewood.rosegarden.command.argument.ArgumentHandlers;
 import dev.rosewood.rosegarden.command.framework.ArgumentsDefinition;
 import dev.rosewood.rosegarden.command.framework.CommandContext;
 import dev.rosewood.rosegarden.command.framework.CommandInfo;
@@ -8,7 +7,6 @@ import dev.rosewood.rosegarden.command.framework.annotation.RoseExecutable;
 import dev.rosewood.rosegarden.utils.StringPlaceholders;
 import org.black_ixx.playerpoints.PlayerPoints;
 import org.black_ixx.playerpoints.commands.arguments.StringSuggestingArgumentHandler;
-import org.black_ixx.playerpoints.manager.LocaleManager;
 import org.black_ixx.playerpoints.util.PointsUtils;
 import org.bukkit.command.CommandSender;
 
@@ -27,11 +25,15 @@ public class ResetCommand extends BasePointsCommand {
                 return;
             }
 
-            if (this.api.reset(player.getFirst())) {
+            this.wallet(sender, () -> this.api.reset(player.getFirst()), success -> {
+                if (!success) {
+                    sender.sendMessage("§dANDLINE §8· §fНе удалось изменить баланс. Проверьте его перед повторной попыткой.");
+                    return;
+                }
                 this.localeManager.sendCommandMessage(sender, "command-reset-success", StringPlaceholders.builder("player", player.getSecond())
-                        .add("currency", this.localeManager.getCurrencyName(0))
-                        .build());
-            }
+                            .add("currency", this.localeManager.getCurrencyName(0))
+                            .build());
+            });
         });
     }
 

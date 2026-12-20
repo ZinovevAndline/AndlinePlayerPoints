@@ -72,7 +72,7 @@ public class PlayerPointsAPI {
     public boolean take(@NotNull UUID playerId, int amount) {
         Objects.requireNonNull(playerId);
 
-        return this.give(playerId, -amount);
+        return amount >= 0 && this.give(playerId, -amount);
     }
 
     /**
@@ -123,15 +123,17 @@ public class PlayerPointsAPI {
         Objects.requireNonNull(source);
         Objects.requireNonNull(target);
 
-        if (!this.take(source, amount))
+        if (amount <= 0 || source.equals(target)) return false;
+        PlayerPointsChangeEvent debit = new PlayerPointsChangeEvent(source, -amount);
+        Bukkit.getPluginManager().callEvent(debit);
+        if (debit.isCancelled() || debit.getChange() >= 0 || debit.getChange() == Integer.MIN_VALUE)
             return false;
-
-        if (!this.give(target, amount)) {
-            this.give(source, amount);
-            return false;
-        }
-
-        return true;
+        int transfer = -debit.getChange();
+        PlayerPointsChangeEvent credit = new PlayerPointsChangeEvent(target, transfer);
+        Bukkit.getPluginManager().callEvent(credit);
+        // An event handler must not turn a transfer into a mint or a burn.
+        if (credit.isCancelled() || credit.getChange() != transfer) return false;
+        return this.plugin.getManager(DataManager.class).transfer(source, target, transfer);
     }
 
     /**
@@ -145,13 +147,16 @@ public class PlayerPointsAPI {
         Objects.requireNonNull(playerId);
 
         DataManager dataManager = this.plugin.getManager(DataManager.class);
-        int points = dataManager.getEffectivePoints(playerId);
+        Integer points = dataManager.balance(playerId);
+        if (points == null || amount < 0) return false;
         PlayerPointsChangeEvent event = new PlayerPointsChangeEvent(playerId, amount - points);
         Bukkit.getPluginManager().callEvent(event);
         if (event.isCancelled())
             return false;
 
-        return dataManager.setPoints(playerId, points + event.getChange());
+        long updated = (long) points + event.getChange();
+        return updated >= 0 && updated <= Integer.MAX_VALUE
+                && dataManager.setPointsIfUnchanged(playerId, (int) updated, points);
     }
 
     /**

@@ -61,17 +61,18 @@ public class PlayerPointsVaultLayer implements Economy {
 
     @Override
     public boolean hasAccount(String playerName) {
-        return true;
+        UUID id = this.handleTranslation(playerName);
+        return id != null && this.plugin.getManager(org.black_ixx.playerpoints.manager.DataManager.class).balance(id) != null;
     }
 
     @Override
     public boolean hasAccount(OfflinePlayer player) {
-        return true;
+        return this.plugin.getManager(org.black_ixx.playerpoints.manager.DataManager.class).balance(player.getUniqueId()) != null;
     }
 
     @Override
     public boolean hasAccount(String playerName, String worldName) {
-        return true;
+        return this.hasAccount(playerName);
     }
 
     @Override
@@ -122,6 +123,8 @@ public class PlayerPointsVaultLayer implements Economy {
 
     @Override
     public EconomyResponse withdrawPlayer(String playerName, double amount) {
+        if (!Double.isFinite(amount) || amount < 0 || amount > Integer.MAX_VALUE || amount != Math.rint(amount))
+            return new EconomyResponse(0, 0, ResponseType.FAILURE, "Expected a whole, non-negative amount");
         int points = (int) amount;
         UUID uuid = this.handleTranslation(playerName);
         if (uuid == null)
@@ -142,6 +145,8 @@ public class PlayerPointsVaultLayer implements Economy {
 
     @Override
     public EconomyResponse withdrawPlayer(OfflinePlayer player, double amount) {
+        if (!Double.isFinite(amount) || amount < 0 || amount > Integer.MAX_VALUE || amount != Math.rint(amount))
+            return new EconomyResponse(0, 0, ResponseType.FAILURE, "Expected a whole, non-negative amount");
         int points = (int) amount;
         boolean result = this.plugin.getAPI().take(player.getUniqueId(), points);
         int balance = this.plugin.getAPI().look(player.getUniqueId());
@@ -168,6 +173,8 @@ public class PlayerPointsVaultLayer implements Economy {
 
     @Override
     public EconomyResponse depositPlayer(String playerName, double amount) {
+        if (!Double.isFinite(amount) || amount < 0 || amount > Integer.MAX_VALUE || amount != Math.rint(amount))
+            return new EconomyResponse(0, 0, ResponseType.FAILURE, "Expected a whole, non-negative amount");
         int points = (int) amount;
         UUID uuid = this.handleTranslation(playerName);
         if (uuid == null)
@@ -188,6 +195,8 @@ public class PlayerPointsVaultLayer implements Economy {
 
     @Override
     public EconomyResponse depositPlayer(OfflinePlayer player, double amount) {
+        if (!Double.isFinite(amount) || amount < 0 || amount > Integer.MAX_VALUE || amount != Math.rint(amount))
+            return new EconomyResponse(0, 0, ResponseType.FAILURE, "Expected a whole, non-negative amount");
         int points = (int) amount;
         boolean result = this.plugin.getAPI().give(player.getUniqueId(), points);
         int balance = this.plugin.getAPI().look(player.getUniqueId());
@@ -273,12 +282,12 @@ public class PlayerPointsVaultLayer implements Economy {
 
     @Override
     public boolean createPlayerAccount(String playerName) {
-        return true;
+        return this.hasAccount(playerName);
     }
 
     @Override
     public boolean createPlayerAccount(OfflinePlayer player) {
-        return true;
+        return this.hasAccount(player);
     }
 
     @Override
@@ -288,7 +297,7 @@ public class PlayerPointsVaultLayer implements Economy {
 
     @Override
     public boolean createPlayerAccount(OfflinePlayer player, String world) {
-        return true;
+        return this.hasAccount(player);
     }
 
     private UUID handleTranslation(String name) {

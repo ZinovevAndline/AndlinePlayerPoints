@@ -29,11 +29,13 @@ public class PointsPlaceholderExpansion extends PlaceholderExpansion {
         if (player != null) {
             switch (placeholder.toLowerCase()) {
                 case "points":
-                    return String.valueOf(this.dataManager.getEffectivePoints(player.getUniqueId()));
                 case "points_formatted":
-                    return PointsUtils.formatPoints(this.dataManager.getEffectivePoints(player.getUniqueId()));
                 case "points_shorthand":
-                    return PointsUtils.formatPointsShorthand(this.dataManager.getEffectivePoints(player.getUniqueId()));
+                    Integer balance = this.dataManager.displayBalance(player.getUniqueId());
+                    if (balance == null) return "0";
+                    if (placeholder.equalsIgnoreCase("points_formatted")) return PointsUtils.formatPoints(balance);
+                    if (placeholder.equalsIgnoreCase("points_shorthand")) return PointsUtils.formatPointsShorthand(balance);
+                    return String.valueOf(balance);
                 case "leaderboard_position":
                     Long position = this.leaderboardManager.getPlayerLeaderboardPosition(player.getUniqueId());
                     return String.valueOf(position != null ? position : -1);

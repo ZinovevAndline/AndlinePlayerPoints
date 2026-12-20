@@ -60,7 +60,12 @@ public class BaseCommand extends PrimaryCommand {
                                 new ExportCommand(this.playerPoints),
                                 new GiveAllCommand(this.playerPoints),
                                 new GiveCommand(this.playerPoints),
-                                new HelpCommand(this.playerPoints, this),
+                                new HelpCommand(this.playerPoints, this) {
+                                    @Override
+                                    protected void sendCustomHelpMessage(CommandContext context) {
+                                        context.getSender().sendMessage(VersionCommand.CREDIT);
+                                    }
+                                },
                                 new ImportCommand(this.playerPoints),
                                 new ImportLegacyCommand(this.playerPoints),
                                 new LeadCommand(this.playerPoints),

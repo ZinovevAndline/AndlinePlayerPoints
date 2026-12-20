@@ -1,507 +1,253 @@
 package org.black_ixx.playerpoints.manager;
 
-import com.google.common.cache.CacheBuilder;
-import com.google.common.cache.CacheLoader;
-import com.google.common.cache.LoadingCache;
-import com.google.common.collect.Iterables;
-import com.google.common.io.ByteArrayDataOutput;
-import com.google.common.io.ByteStreams;
 import dev.rosewood.rosegarden.RosePlugin;
+import dev.rosewood.rosegarden.config.RoseConfig;
 import dev.rosewood.rosegarden.database.DataMigration;
-import dev.rosewood.rosegarden.database.SQLiteConnector;
+import dev.rosewood.rosegarden.database.DatabaseConnector;
+import dev.rosewood.rosegarden.database.MySQLConnector;
 import dev.rosewood.rosegarden.manager.AbstractDataManager;
-import java.nio.charset.StandardCharsets;
 import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.Statement;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Deque;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.SortedSet;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedDeque;
-import java.util.concurrent.ExecutionException;
+import java.sql.ResultSet;
+import java.sql.Connection;
+import java.sql.SQLException;
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import org.black_ixx.playerpoints.database.migrations._1_Create_Tables;
-import org.black_ixx.playerpoints.database.migrations._2_Add_Table_Username_Cache;
-import org.black_ixx.playerpoints.listeners.PointsMessageListener;
-import org.black_ixx.playerpoints.models.PendingTransaction;
 import org.black_ixx.playerpoints.models.SortedPlayer;
+import org.black_ixx.playerpoints.models.Tuple;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.EventHandler;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 
+/** PlayerPoints 3.3.0, ANDLINE fork. Laravel owns the schema, UUIDs and names. */
 public class DataManager extends AbstractDataManager implements Listener {
-
-    private LoadingCache<UUID, Integer> pointsCache;
-    private final Map<UUID, Deque<PendingTransaction>> pendingTransactions;
-    private final Map<UUID, String> pendingUsernameUpdates;
+    private volatile boolean ready;
+    // Display snapshots only. No API read or mutation uses these values.
+    private final Cache<UUID, Integer> display = CacheBuilder.newBuilder()
+            .maximumSize(4096).expireAfterWrite(5, TimeUnit.SECONDS).build();
+    private final Cache<UUID, Boolean> recent = CacheBuilder.newBuilder()
+            .maximumSize(4096).expireAfterWrite(1, TimeUnit.SECONDS).build();
+    private final Set<UUID> loading = ConcurrentHashMap.newKeySet();
 
     public DataManager(RosePlugin rosePlugin) {
         super(rosePlugin);
-
-        this.pendingTransactions = new ConcurrentHashMap<>();
-        this.pendingUsernameUpdates = new ConcurrentHashMap<>();
-
         Bukkit.getPluginManager().registerEvents(this, rosePlugin);
-        rosePlugin.getScheduler().runTaskTimerAsync(this::update, 10L, 10L);
     }
 
     @Override
     public void reload() {
-        super.reload();
-
-        this.pointsCache = CacheBuilder.newBuilder()
-                .concurrencyLevel(2)
-                .expireAfterAccess(5, TimeUnit.MINUTES)
-                .refreshAfterWrite(org.black_ixx.playerpoints.config.SettingKey.CACHE_DURATION.get(), TimeUnit.SECONDS)
-                .build(new CacheLoader<UUID, Integer>() {
-                    @Override
-                    public Integer load(UUID uuid) throws Exception {
-                        return DataManager.this.getPoints(uuid);
-                    }
-                });
+        disable();
+        // super.reload() also creates a migrations table and can fall back to SQLite.
+        RoseConfig config = this.rosePlugin.getRoseConfig();
+        if (config.get(SettingKey.MYSQL_SETTINGS_ENABLED)) {
+            this.databaseConnector = new MySQLConnector(this.rosePlugin,
+                config.get(SettingKey.MYSQL_SETTINGS_HOSTNAME), config.get(SettingKey.MYSQL_SETTINGS_PORT),
+                config.get(SettingKey.MYSQL_SETTINGS_DATABASE), config.get(SettingKey.MYSQL_SETTINGS_USERNAME),
+                config.get(SettingKey.MYSQL_SETTINGS_PASSWORD), config.get(SettingKey.MYSQL_SETTINGS_USE_SSL),
+                config.get(SettingKey.MYSQL_SETTINGS_POOL_SIZE));
+            ready = query(SoulsStore::validSchema, false);
+        }
+        if (!ready) {
+            this.rosePlugin.getLogger().severe("ANDLINE · Проверьте подключение MySQL, InnoDB, уникальность users.uuid и права на users.souls.");
+            Bukkit.getPluginManager().disablePlugin(this.rosePlugin);
+            return;
+        }
+        this.rosePlugin.getLogger().info("ANDLINE · Форк PlayerPoints 3.3.0 · Общий баланс users.souls");
     }
 
     @Override
     public void disable() {
-        this.update();
-
-        this.pointsCache.invalidateAll();
-        this.pendingTransactions.clear();
-        this.pendingUsernameUpdates.clear();
-
-        super.disable();
-    }
-
-    /**
-     * Pushes any points changes to the database and removes stale cache entries
-     */
-    private void update() {
-        // Push any points changes to the database
-        Map<UUID, Integer> transactions = new HashMap<>();
-        Map<UUID, Deque<PendingTransaction>> processingPendingTransactions;
-        synchronized (this.pendingTransactions) {
-            processingPendingTransactions = new HashMap<>(this.pendingTransactions);
-            this.pendingTransactions.clear();
-        }
-
-        for (Map.Entry<UUID, Deque<PendingTransaction>> entry : processingPendingTransactions.entrySet()) {
-            UUID uuid = entry.getKey();
-            int points = this.getEffectivePoints(uuid, entry.getValue());
-            this.pointsCache.put(uuid, points);
-            transactions.put(uuid, points);
-        }
-
-        if (!transactions.isEmpty())
-            this.updatePoints(transactions);
-
-        if (!this.pendingUsernameUpdates.isEmpty()) {
-            this.updateCachedUsernames(this.pendingUsernameUpdates);
-            this.pendingUsernameUpdates.clear();
+        ready = false;
+        DatabaseConnector old = this.databaseConnector;
+        this.databaseConnector = null;
+        display.invalidateAll();
+        recent.invalidateAll();
+        if (old != null) {
+            try { old.closeConnection(); }
+            catch (RuntimeException ex) {
+                this.rosePlugin.getLogger().warning("ANDLINE · Не удалось закрыть пул MySQL.");
+            }
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    @FunctionalInterface
+    private interface Query<T> { T run(Connection db) throws SQLException; }
+
+    private <T> T query(Query<T> task, T failure) {
+        DatabaseConnector connector = this.databaseConnector;
+        if (connector == null) return failure;
+        AtomicReference<T> result = new AtomicReference<>(failure);
+        try {
+            connector.connect(db -> result.set(task.run(db)));
+        } catch (RuntimeException ex) {
+            this.rosePlugin.getLogger().warning("ANDLINE · Ошибка базы данных (" + ex.getClass().getSimpleName() + ")");
+        }
+        return result.get();
+    }
+
+    private <T> T run(Query<T> task, T failure) {
+        return ready ? query(task, failure) : failure;
+    }
+
+    // Public entry points retained for plugins compiled against 3.3.0.
+    @EventHandler
     public void onPlayerPreLogin(AsyncPlayerPreLoginEvent event) {
         if (event.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED)
-            this.pointsCache.put(event.getUniqueId(), this.getPoints(event.getUniqueId()));
+            loadDisplay(event.getUniqueId());
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onPlayerJoin(PlayerJoinEvent event) {
-        Player player = event.getPlayer();
-        this.pendingUsernameUpdates.put(player.getUniqueId(), player.getName());
+    private Integer loadDisplay(UUID uuid) {
+        Integer value = balance(uuid);
+        if (value != null) display.put(uuid, value);
+        else display.invalidate(uuid);
+        recent.put(uuid, true);
+        return value;
     }
 
-    /**
-     * Gets the effective amount of points that a player has (includes pending transactions)
-     *
-     * @param playerId The player ID to use to get the points
-     * @return the effective points value
-     */
+    public void onPlayerJoin(PlayerJoinEvent event) {}
+    public void refreshPoints(UUID uuid) { recent.invalidate(uuid); }
+
+    /** Preload on login. A cold read after a reload still returns a numeric placeholder. */
+    public Integer displayBalance(UUID uuid) {
+        if (!ready) return null;
+        Integer last = display.getIfPresent(uuid);
+        if (recent.getIfPresent(uuid) == null && loading.add(uuid)) {
+            if (last == null) {
+                try { return loadDisplay(uuid); }
+                finally { loading.remove(uuid); }
+            }
+            this.rosePlugin.getScheduler().runTaskAsync(() -> {
+                try {
+                    loadDisplay(uuid);
+                } finally {
+                    loading.remove(uuid);
+                }
+            });
+        }
+        return last;
+    }
+    public void updateCachedUsernames(Map<UUID, String> cachedUsernames) {}
+
+    public Integer balance(UUID playerId) {
+        return run(db -> SoulsStore.read(db, playerId, false), null);
+    }
+
     public int getEffectivePoints(UUID playerId) {
-        return this.getEffectivePoints(playerId, this.pendingTransactions.get(playerId));
+        Integer amount = balance(playerId);
+        return amount == null ? 0 : amount;
     }
 
-    private int getEffectivePoints(UUID playerId, Deque<PendingTransaction> transactions) {
-        // Get the cached amount or fetch it fresh from the database
-        int points;
-        try {
-            points = this.pointsCache.get(playerId);
-        } catch (ExecutionException e) {
-            e.printStackTrace();
-            points = 0;
-        }
-
-        // Apply any pending transactions
-        if (transactions != null) {
-            for (PendingTransaction transaction : transactions) {
-                switch (transaction.getType()) {
-                    case SET:
-                        points = transaction.getAmount();
-                        break;
-
-                    case OFFSET:
-                        points += transaction.getAmount();
-                        break;
-                }
-            }
-        }
-
-        return points;
-    }
-
-    /**
-     * Refreshes a player's points to the value in the database if they are online
-     *
-     * @param uuid The player's UUID
-     */
-    public void refreshPoints(UUID uuid) {
-        this.pointsCache.invalidate(uuid);
-    }
-
-    /**
-     * Performs a database query and hangs the current thread, also caches the points entry
-     *
-     * @param playerId The UUID of the Player
-     * @return the amount of points the Player has
-     */
-    private int getPoints(UUID playerId) {
-        AtomicInteger value = new AtomicInteger();
-        AtomicBoolean generate = new AtomicBoolean(false);
-        this.databaseConnector.connect(connection -> {
-            String query = "SELECT points FROM " + this.getPointsTableName() + " WHERE " + this.getUuidColumnName() + " = ?";
-            try (PreparedStatement statement = connection.prepareStatement(query)) {
-                statement.setString(1, playerId.toString());
-                ResultSet result = statement.executeQuery();
-                if (result.next()) {
-                    value.set(result.getInt(1));
-                } else {
-                    generate.set(true);
-                }
-            }
-        });
-
-        if (generate.get()) {
-            int startingBalance = org.black_ixx.playerpoints.config.SettingKey.STARTING_BALANCE.get();
-            this.setPoints(playerId, startingBalance);
-            value.set(startingBalance);
-        }
-
-        return value.get();
-    }
-
-    private Deque<PendingTransaction> getPendingTransactions(UUID playerId) {
-        return this.pendingTransactions.computeIfAbsent(playerId, x -> new ConcurrentLinkedDeque<>());
-    }
-
-    /**
-     * Adds a pending transaction to set the player's points to a specified amount
-     *
-     * @param playerId The Player to set the points of
-     * @param amount The amount to set to
-     * @return true if the transaction was successful, false otherwise
-     */
     public boolean setPoints(UUID playerId, int amount) {
-        if (amount < 0)
-            return false;
-
-        this.getPendingTransactions(playerId).add(new PendingTransaction(PendingTransaction.TransactionType.SET, amount));
-        return true;
+        return setPointsIfUnchanged(playerId, amount, null);
     }
 
-    /**
-     * Adds a pending transaction to offset the player's points by a specified amount
-     *
-     * @param playerId The Player to offset the points of
-     * @param amount The amount to offset by
-     * @return true if the transaction was successful, false otherwise
-     */
-    public boolean offsetPoints(UUID playerId, int amount) {
-        int points = this.getEffectivePoints(playerId);
-        if (points + amount < 0)
-            return false;
-
-        this.getPendingTransactions(playerId).add(new PendingTransaction(PendingTransaction.TransactionType.OFFSET, amount));
-        return true;
+    public boolean setPointsIfUnchanged(UUID id, int value, Integer expected) {
+        boolean changed = value >= 0 && run(db -> SoulsStore.modify(db, id, value, true, expected), false);
+        if (changed) refreshPoints(id);
+        return changed;
     }
 
-    private void updatePoints(Map<UUID, Integer> transactions) {
-        this.databaseConnector.connect(connection -> {
-            String query = "REPLACE INTO " + this.getPointsTableName() + " (" + this.getUuidColumnName() + ", points) VALUES (?, ?)";
-            try (PreparedStatement statement = connection.prepareStatement(query)) {
-                for (Map.Entry<UUID, Integer> entry : transactions.entrySet()) {
-                    statement.setString(1, entry.getKey().toString());
-                    statement.setInt(2, Math.max(0, entry.getValue()));
-                    statement.addBatch();
+    public boolean offsetPoints(UUID id, int delta) {
+        boolean changed = run(db -> SoulsStore.modify(db, id, delta, false, null), false);
+        if (changed) refreshPoints(id);
+        return changed;
+    }
 
-                    // Update cached value
-                    this.pointsCache.put(entry.getKey(), entry.getValue());
-
-                    // Send update to BungeeCord if enabled
-                    if (org.black_ixx.playerpoints.config.SettingKey.BUNGEECORD_SEND_UPDATES.get() && this.rosePlugin.isEnabled()) {
-                        ByteArrayDataOutput output = ByteStreams.newDataOutput();
-                        output.writeUTF("Forward");
-                        output.writeUTF("ONLINE");
-                        output.writeUTF(PointsMessageListener.REFRESH_SUBCHANNEL);
-
-                        byte[] bytes = entry.getKey().toString().getBytes(StandardCharsets.UTF_8);
-                        output.writeShort(bytes.length);
-                        output.write(bytes);
-
-                        Player attachedPlayer = Iterables.getFirst(Bukkit.getOnlinePlayers(), null);
-                        if (attachedPlayer != null)
-                            attachedPlayer.sendPluginMessage(this.rosePlugin, PointsMessageListener.CHANNEL, output.toByteArray());
-                    }
-                }
-                statement.executeBatch();
-            }
-        });
+    public boolean transfer(UUID sender, UUID recipient, int amount) {
+        boolean changed = run(db -> SoulsStore.pay(db, sender, recipient, amount), false);
+        if (changed) { refreshPoints(sender); refreshPoints(recipient); }
+        return changed;
     }
 
     public boolean offsetAllPoints(int amount) {
-        if (amount == 0)
-            return true;
-
-        this.databaseConnector.connect(connection -> {
-            String function = this.databaseConnector instanceof SQLiteConnector ? "MAX" : "GREATEST";
-            String query = "UPDATE " + this.getPointsTableName() + " SET points = " + function + "(0, points + ?)";
-            try (PreparedStatement statement = connection.prepareStatement(query)) {
-                statement.setInt(1, amount);
-                statement.executeUpdate();
-            }
-        });
-
-        for (Player player : Bukkit.getOnlinePlayers())
-            this.offsetPoints(player.getUniqueId(), amount);
-
-        return true;
+        boolean changed = run(db -> SoulsStore.offsetAll(db, amount), false);
+        if (changed) recent.invalidateAll();
+        return changed;
     }
 
     public boolean doesDataExist() {
-        AtomicInteger count = new AtomicInteger();
-        this.databaseConnector.connect(connection -> {
-            try (Statement statement = connection.createStatement()) {
-                ResultSet result = statement.executeQuery("SELECT COUNT(*) FROM " + this.getPointsTableName());
-                result.next();
-                count.set(result.getInt(1));
+        return run(db -> {
+            try (Statement st = db.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT uuid FROM users WHERE uuid IS NOT NULL LIMIT 1")) {
+                return rs.next();
             }
-        });
-        return count.get() > 0;
+        }, false);
     }
 
     public List<SortedPlayer> getTopSortedPoints(Integer limit) {
-        List<SortedPlayer> players = new ArrayList<>();
-        this.databaseConnector.connect(connection -> {
-            String query = "SELECT t." + this.getUuidColumnName() + ", username, points FROM " + this.getPointsTableName() + " t " +
-                           "LEFT JOIN " + this.getTablePrefix() + "username_cache c ON t.uuid = c.uuid " +
-                           "ORDER BY points DESC" + (limit != null ? " LIMIT " + limit : "");
-            try (Statement statement = connection.createStatement()) {
-                ResultSet result = statement.executeQuery(query);
-                while (result.next()) {
-                    UUID uuid = UUID.fromString(result.getString(1));
-                    String username = result.getString(2);
-                    Integer pointsValue = this.pointsCache.getIfPresent(uuid);
-                    if (pointsValue == null)
-                        pointsValue = result.getInt(3);
-
-                    if (username != null) {
-                        players.add(new SortedPlayer(uuid, username, pointsValue));
-                    } else {
-                        players.add(new SortedPlayer(uuid, pointsValue));
-                    }
-                }
+        return run(db -> {
+            List<SortedPlayer> list = new ArrayList<>();
+            String sql = "SELECT uuid,name,souls FROM users WHERE uuid IS NOT NULL ORDER BY souls DESC,uuid"
+                + (limit == null ? "" : " LIMIT " + Math.max(0, limit));
+            try (Statement st = db.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+                while (rs.next()) list.add(new SortedPlayer(UUID.fromString(rs.getString(1)),
+                    rs.getString(2), SoulsStore.balance(rs, 3)));
             }
-        });
-        return players;
+            return list;
+        }, Collections.emptyList());
     }
 
     public Map<UUID, Long> getOnlineTopSortedPointPositions() {
-        Map<UUID, Long> players = new HashMap<>();
-        if (Bukkit.getOnlinePlayers().isEmpty())
-            return players;
-
-        String uuidList = Bukkit.getOnlinePlayers().stream().map(Player::getUniqueId).map(x -> "'" + x + "'").collect(Collectors.joining(", "));
-        this.databaseConnector.connect(connection -> {
-            String tableName = this.getPointsTableName();
-            String query = "SELECT t." + this.getUuidColumnName() + ", (SELECT COUNT(*) FROM " + tableName + " x WHERE x.points >= t.points) AS position " +
-                           "FROM " + tableName + " t " +
-                           "WHERE t.uuid IN (" + uuidList + ")";
-            try (Statement statement = connection.createStatement()) {
-                ResultSet result = statement.executeQuery(query);
-                while (result.next()) {
-                    UUID uuid = UUID.fromString(result.getString(1));
-                    players.put(uuid, result.getLong(2));
+        Set<UUID> online = Bukkit.getOnlinePlayers().stream().map(Player::getUniqueId).collect(Collectors.toSet());
+        if (online.isEmpty()) return Collections.emptyMap();
+        return run(db -> {
+            Map<UUID, Long> positions = new HashMap<>();
+            String sql = "SELECT uuid,ROW_NUMBER() OVER (ORDER BY souls DESC,uuid) FROM users WHERE uuid IS NOT NULL";
+            try (Statement st = db.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+                while (rs.next()) {
+                    UUID id = UUID.fromString(rs.getString(1));
+                    if (online.contains(id)) positions.put(id, rs.getLong(2));
                 }
             }
-        });
-        return players;
-    }
-
-    public void importData(SortedSet<SortedPlayer> data, Map<UUID, String> cachedUsernames) {
-        this.pointsCache.invalidateAll();
-        this.pendingTransactions.clear();
-
-        this.databaseConnector.connect(connection -> {
-            String purgeQuery = "DELETE FROM " + this.getPointsTableName();
-            try (Statement statement = connection.createStatement()) {
-                statement.executeUpdate(purgeQuery);
-            }
-
-            String batchInsert = "INSERT INTO " + this.getPointsTableName() + " (" + this.getUuidColumnName() + ", points) VALUES (?, ?)";
-            try (PreparedStatement statement = connection.prepareStatement(batchInsert)) {
-                for (SortedPlayer playerData : data) {
-                    statement.setString(1, playerData.getUniqueId().toString());
-                    statement.setInt(2, playerData.getPoints());
-                    statement.addBatch();
-                }
-                statement.executeBatch();
-            }
-
-            if (!cachedUsernames.isEmpty())
-                this.updateCachedUsernames(cachedUsernames);
-        });
-    }
-
-    public boolean importLegacyTable(String tableName) {
-        this.pointsCache.invalidateAll();
-        this.pendingTransactions.clear();
-
-        AtomicBoolean value = new AtomicBoolean();
-        this.databaseConnector.connect(connection -> {
-            try {
-                String selectQuery = "SELECT playername, points FROM " + tableName;
-                Map<UUID, Integer> points = new HashMap<>();
-                try (Statement statement = connection.createStatement()) {
-                    ResultSet result = statement.executeQuery(selectQuery);
-                    while (result.next()) {
-                        UUID uuid = UUID.fromString(result.getString(1));
-                        int pointValue = result.getInt(2);
-                        points.put(uuid, pointValue);
-                    }
-                }
-
-                boolean isSqlite = this.databaseConnector instanceof SQLiteConnector;
-                String insertQuery;
-                if (isSqlite) {
-                    insertQuery = "REPLACE INTO " + this.getPointsTableName() + " (" + this.getUuidColumnName() + ", points) VALUES (?, ?)";
-                } else {
-                    insertQuery = "INSERT INTO " + this.getPointsTableName() + " (" + this.getUuidColumnName() + ", points) VALUES (?, ?) ON DUPLICATE KEY UPDATE points = ?";
-                }
-
-                try (PreparedStatement statement = connection.prepareStatement(insertQuery)) {
-                    for (Map.Entry<UUID, Integer> entry : points.entrySet()) {
-                        statement.setString(1, entry.getKey().toString());
-                        statement.setInt(2, entry.getValue());
-                        if (!isSqlite)
-                            statement.setInt(3, entry.getValue());
-                        statement.addBatch();
-                    }
-                    statement.executeBatch();
-                }
-
-                value.set(true);
-            } catch (Exception e) {
-                value.set(false);
-                e.printStackTrace();
-            }
-        });
-        return value.get();
-    }
-
-    public void updateCachedUsernames(Map<UUID, String> cachedUsernames) {
-        this.databaseConnector.connect(connection -> {
-            String query;
-            boolean isSqlite = this.databaseConnector instanceof SQLiteConnector;
-            if (isSqlite) {
-                query = "REPLACE INTO " + this.getTablePrefix() + "username_cache (uuid, username) VALUES (?, ?)";
-            } else {
-                query = "INSERT INTO " + this.getTablePrefix() + "username_cache (uuid, username) VALUES (?, ?) ON DUPLICATE KEY UPDATE username = ?";
-            }
-
-            try (PreparedStatement statement = connection.prepareStatement(query)) {
-                for (Map.Entry<UUID, String> entry : cachedUsernames.entrySet()) {
-                    statement.setString(1, entry.getKey().toString());
-                    statement.setString(2, entry.getValue());
-                    if (!isSqlite)
-                        statement.setString(3, entry.getValue());
-                    statement.addBatch();
-                }
-                statement.executeBatch();
-            }
-        });
+            return positions;
+        }, Collections.emptyMap());
     }
 
     public String lookupCachedUsername(UUID uuid) {
-        AtomicReference<String> value = new AtomicReference<>();
-        this.databaseConnector.connect(connection -> {
-            String query = "SELECT username FROM " + this.getTablePrefix() + "username_cache WHERE uuid = ?";
-            try (PreparedStatement statement = connection.prepareStatement(query)) {
-                statement.setString(1, uuid.toString());
-                ResultSet result = statement.executeQuery();
-                if (result.next())
-                    value.set(result.getString(1));
+        return run(db -> {
+            try (PreparedStatement ps = db.prepareStatement("SELECT name FROM users WHERE uuid=?")) {
+                ps.setString(1, uuid.toString());
+                try (ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getString(1) : null; }
             }
-        });
+        }, null);
+    }
 
-        String name = value.get();
-        if (name == null) {
-            return "Unknown";
-        } else {
-            return name;
-        }
+    public Tuple<UUID, String> findPlayer(String name) {
+        if (name == null || name.trim().isEmpty()) return null;
+        return run(db -> {
+            try (PreparedStatement ps = db.prepareStatement("SELECT uuid,name FROM users WHERE name=? LIMIT 2")) {
+                ps.setString(1, name);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) return null;
+                    String uuid = rs.getString(1), exact = rs.getString(2);
+                    if (uuid == null || !name.equalsIgnoreCase(exact) || rs.next()) return null;
+                    return new Tuple<>(UUID.fromString(uuid), exact);
+                }
+            }
+        }, null);
     }
 
     public UUID lookupCachedUUID(String username) {
-        AtomicReference<UUID> value = new AtomicReference<>();
-        this.databaseConnector.connect(connection -> {
-            String query = "SELECT uuid FROM " + this.getTablePrefix() + "username_cache WHERE LOWER(username) = LOWER(?)";
-            try (PreparedStatement statement = connection.prepareStatement(query)) {
-                statement.setString(1, username);
-                ResultSet result = statement.executeQuery();
-                if (result.next())
-                    value.set(UUID.fromString(result.getString(1)));
-            }
-        });
-
-        return value.get();
+        Tuple<UUID, String> player = findPlayer(username);
+        return player == null ? null : player.getFirst();
     }
 
-    private String getPointsTableName() {
-        if (org.black_ixx.playerpoints.config.SettingKey.LEGACY_DATABASE_MODE.get()) {
-            return org.black_ixx.playerpoints.config.SettingKey.LEGACY_DATABASE_NAME.get();
-        } else {
-            return super.getTablePrefix() + "points";
-        }
+    // A legacy import used to delete every wallet. Never run one against site accounts.
+    public void importData(SortedSet<SortedPlayer> data, Map<UUID, String> cachedUsernames) {
+        throw new UnsupportedOperationException("ANDLINE wallets cannot be replaced by an import");
     }
 
-    private String getUuidColumnName() {
-        if (org.black_ixx.playerpoints.config.SettingKey.LEGACY_DATABASE_MODE.get()) {
-            return "playername";
-        } else {
-            return "uuid";
-        }
-    }
+    public boolean importLegacyTable(String tableName) { return false; }
 
     @Override
-    public List<Supplier<? extends DataMigration>> getDataMigrations() {
-        return Arrays.asList(
-                _1_Create_Tables::new,
-                _2_Add_Table_Username_Cache::new
-        );
-    }
+    public List<Supplier<? extends DataMigration>> getDataMigrations() { return Collections.emptyList(); }
 }

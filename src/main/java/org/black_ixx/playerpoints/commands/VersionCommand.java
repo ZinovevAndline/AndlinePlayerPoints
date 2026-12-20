@@ -9,6 +9,8 @@ import org.bukkit.command.CommandSender;
 
 public class VersionCommand extends BasePointsCommand {
 
+    static final String CREDIT = "§d§lANDLINE §8· §fФорк PlayerPoints для ANDLINE §8· §7Esophose и Black_ixx";
+
     public VersionCommand(PlayerPoints playerPoints) {
         super(playerPoints);
     }
@@ -17,6 +19,7 @@ public class VersionCommand extends BasePointsCommand {
     public void execute(CommandContext context) {
         CommandSender sender = context.getSender();
         LocaleManager localeManager = this.rosePlugin.getManager(LocaleManager.class);
+        sender.sendMessage(CREDIT);
         String baseColor = localeManager.getLocaleMessage("base-command-color");
         localeManager.sendCustomMessage(sender, baseColor + "Running <g:#E8A230:#ECD32D>PlayerPoints" + baseColor +
                 " v" + this.rosePlugin.getDescription().getVersion());

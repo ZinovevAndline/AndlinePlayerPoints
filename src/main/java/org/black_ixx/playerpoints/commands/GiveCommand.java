@@ -8,7 +8,6 @@ import dev.rosewood.rosegarden.command.framework.annotation.RoseExecutable;
 import dev.rosewood.rosegarden.utils.StringPlaceholders;
 import org.black_ixx.playerpoints.PlayerPoints;
 import org.black_ixx.playerpoints.commands.arguments.StringSuggestingArgumentHandler;
-import org.black_ixx.playerpoints.manager.LocaleManager;
 import org.black_ixx.playerpoints.util.PointsUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
@@ -34,21 +33,27 @@ public class GiveCommand extends BasePointsCommand {
                 return;
             }
 
-            if (this.api.give(player.getFirst(), amount) && silentFlag == null) {
-                // Send message to receiver
-                Player onlinePlayer = Bukkit.getPlayer(player.getFirst());
-                if (onlinePlayer != null) {
-                    this.localeManager.sendCommandMessage(onlinePlayer, "command-give-received", StringPlaceholders.builder("amount", PointsUtils.formatPoints(amount))
+            this.wallet(sender, () -> this.api.give(player.getFirst(), amount), success -> {
+                if (!success) {
+                    sender.sendMessage("§dANDLINE §8· §fНе удалось изменить баланс. Проверьте его перед повторной попыткой.");
+                    return;
+                }
+                if (silentFlag == null) {
+                    // Send message to receiver
+                    Player onlinePlayer = Bukkit.getPlayer(player.getFirst());
+                    if (onlinePlayer != null) {
+                        this.localeManager.sendCommandMessage(onlinePlayer, "command-give-received", StringPlaceholders.builder("amount", PointsUtils.formatPoints(amount))
+                                .add("currency", this.localeManager.getCurrencyName(amount))
+                                .build());
+                    }
+
+                    // Send message to sender
+                    this.localeManager.sendCommandMessage(sender, "command-give-success", StringPlaceholders.builder("amount", PointsUtils.formatPoints(amount))
                             .add("currency", this.localeManager.getCurrencyName(amount))
+                            .add("player", player.getSecond())
                             .build());
                 }
-
-                // Send message to sender
-                this.localeManager.sendCommandMessage(sender, "command-give-success", StringPlaceholders.builder("amount", PointsUtils.formatPoints(amount))
-                        .add("currency", this.localeManager.getCurrencyName(amount))
-                        .add("player", player.getSecond())
-                        .build());
-            }
+            });
         });
     }
 

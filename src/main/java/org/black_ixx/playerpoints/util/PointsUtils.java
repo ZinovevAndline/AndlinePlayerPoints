@@ -5,8 +5,6 @@ import dev.rosewood.rosegarden.command.framework.CommandContext;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.text.NumberFormat;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
@@ -21,11 +19,8 @@ import org.black_ixx.playerpoints.manager.DataManager;
 import org.black_ixx.playerpoints.manager.LocaleManager;
 import org.black_ixx.playerpoints.models.Tuple;
 import org.bukkit.Bukkit;
-import org.bukkit.OfflinePlayer;
-import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.metadata.MetadataValue;
-import org.bukkit.util.StringUtil;
 
 public final class PointsUtils {
 
@@ -99,63 +94,17 @@ public final class PointsUtils {
         decimal = localeManager.getLocaleMessage("currency-decimal");
     }
 
-    /**
-     * Gets an OfflinePlayer by name, prioritizing online players.
-     *
-     * @param name The name of the player
-     * @param callback A callback to run with a tuple of the player's UUID and name, or null if not found
-     */
-    @SuppressWarnings("deprecation")
+    /** Resolve the exact site account. Bukkit.getPlayer also accepts partial names. */
     public static void getPlayerByName(String name, Consumer<Tuple<UUID, String>> callback) {
-        Player player = Bukkit.getPlayer(name);
-        if (player != null) {
-            callback.accept(new Tuple<>(player.getUniqueId(), player.getName()));
-            return;
-        }
-
         PlayerPoints plugin = PlayerPoints.getInstance();
-        DataManager dataManager = plugin.getManager(DataManager.class);
         plugin.getScheduler().runTaskAsync(() -> {
-            UUID uuid = plugin.getManager(DataManager.class).lookupCachedUUID(name);
-            if (uuid != null) {
-                Tuple<UUID, String> tuple = new Tuple<>(uuid, name);
-                plugin.getScheduler().runTask(() -> callback.accept(tuple));
-                return;
-            }
-
-            OfflinePlayer offlinePlayer = Bukkit.getOfflinePlayer(name);
-            if (offlinePlayer.getName() != null && offlinePlayer.hasPlayedBefore()) {
-                Tuple<UUID, String> tuple = new Tuple<>(offlinePlayer.getUniqueId(), offlinePlayer.getName());
-                plugin.getScheduler().runTask(() -> callback.accept(tuple));
-                dataManager.updateCachedUsernames(Collections.singletonMap(tuple.getFirst(), tuple.getSecond()));
-                return;
-            }
-
-            plugin.getScheduler().runTask(() -> callback.accept(null));
+            Tuple<UUID, String> account = getPlayerByName(name);
+            plugin.getScheduler().runTask(() -> callback.accept(account));
         });
     }
 
-    /**
-     * Gets an OfflinePlayer by name, prioritizing online players.
-     * Warning: This method can cause a blocking call to the database for UUID lookups.
-     *
-     * @param name The name of the player
-     * @return a tuple of the player's UUID and name, or null if not found
-     */
     public static Tuple<UUID, String> getPlayerByName(String name) {
-        Player player = Bukkit.getPlayer(name);
-        if (player != null)
-            return new Tuple<>(player.getUniqueId(), player.getName());
-
-        OfflinePlayer offlinePlayer = Bukkit.getOfflinePlayer(name);
-        if (offlinePlayer.getName() != null && offlinePlayer.hasPlayedBefore())
-            return new Tuple<>(offlinePlayer.getUniqueId(), offlinePlayer.getName());
-
-        UUID uuid = PlayerPoints.getInstance().getManager(DataManager.class).lookupCachedUUID(name);
-        if (uuid != null)
-            return new Tuple<>(uuid, name);
-
-        return null;
+        return PlayerPoints.getInstance().getManager(DataManager.class).findPlayer(name);
     }
 
     /**
@@ -164,7 +113,7 @@ public final class PointsUtils {
     public static List<String> getPlayerTabComplete(CommandContext context) {
         return Bukkit.getOnlinePlayers().stream()
                 .filter(PointsUtils::isVisible)
-                .filter(x -> Objects.equals(x, context.getSender()))
+                .filter(x -> !Objects.equals(x, context.getSender()))
                 .map(Player::getName)
                 .collect(Collectors.toList());
     }

@@ -61,7 +61,7 @@ public class PlayerPointsAccount implements PlayerAccount {
             return;
         }
 
-        this.plugin.getAPI().set(this.uuid, amount.intValue());
+        if (!this.apply(amount, "set", subscription)) return;
         subscription.succeed(new BigDecimal(this.plugin.getAPI().look(this.uuid)));
     }
 
@@ -72,12 +72,12 @@ public class PlayerPointsAccount implements PlayerAccount {
 
         switch (economyTransaction.getTransactionType()) {
             case DEPOSIT:
-                this.plugin.getAPI().give(this.uuid, economyTransaction.getTransactionAmount().intValue());
+                if (!this.apply(economyTransaction.getTransactionAmount(), "give", subscription)) return;
                 subscription.succeed(new BigDecimal(this.plugin.getAPI().look(this.uuid)));
                 break;
 
             case WITHDRAWAL:
-                this.plugin.getAPI().take(this.uuid, economyTransaction.getTransactionAmount().intValue());
+                if (!this.apply(economyTransaction.getTransactionAmount(), "take", subscription)) return;
                 subscription.succeed(new BigDecimal(this.plugin.getAPI().look(this.uuid)));
                 break;
 
@@ -85,6 +85,22 @@ public class PlayerPointsAccount implements PlayerAccount {
                 subscription.fail(new EconomyException(EconomyFailureReason.FEATURE_NOT_SUPPORTED, "Transaction type not supported"));
                 break;
         }
+    }
+
+    private boolean apply(BigDecimal amount, String op, EconomySubscriber<BigDecimal> subscription) {
+        try {
+            int value = amount.intValueExact();
+            if (value >= 0) {
+                boolean ok = op.equals("set") ? this.plugin.getAPI().set(this.uuid, value)
+                        : op.equals("give") ? this.plugin.getAPI().give(this.uuid, value)
+                        : this.plugin.getAPI().take(this.uuid, value);
+                if (ok) return true;
+            }
+        } catch (ArithmeticException ignored) {
+            // Reject fractional and out-of-range values before touching the wallet.
+        }
+        subscription.fail(new EconomyException(EconomyFailureReason.OTHER_FAILURE, "Souls transaction declined"));
+        return false;
     }
 
     @Override

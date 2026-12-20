@@ -9,9 +9,7 @@ import dev.rosewood.rosegarden.utils.StringPlaceholders;
 import org.black_ixx.playerpoints.PlayerPoints;
 import org.black_ixx.playerpoints.commands.arguments.StringSuggestingArgumentHandler;
 import org.black_ixx.playerpoints.util.PointsUtils;
-import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
-import org.bukkit.entity.Player;
 
 public class SetCommand extends BasePointsCommand {
 
@@ -34,12 +32,18 @@ public class SetCommand extends BasePointsCommand {
             }
 
             // Try to set the points for the player
-            if (this.api.set(player.getFirst(), amount) && silentFlag == null) {
-                this.localeManager.sendCommandMessage(sender, "command-set-success", StringPlaceholders.builder("player", player.getSecond())
-                        .add("currency", this.localeManager.getCurrencyName(amount))
-                        .add("amount", PointsUtils.formatPoints(amount))
-                        .build());
-            }
+            this.wallet(sender, () -> this.api.set(player.getFirst(), amount), success -> {
+                if (!success) {
+                    sender.sendMessage("§dANDLINE §8· §fНе удалось изменить баланс. Проверьте его перед повторной попыткой.");
+                    return;
+                }
+                if (silentFlag == null) {
+                    this.localeManager.sendCommandMessage(sender, "command-set-success", StringPlaceholders.builder("player", player.getSecond())
+                            .add("currency", this.localeManager.getCurrencyName(amount))
+                            .add("amount", PointsUtils.formatPoints(amount))
+                            .build());
+                }
+            });
         });
     }
 

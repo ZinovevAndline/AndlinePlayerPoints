@@ -1,6 +1,5 @@
 package org.black_ixx.playerpoints.commands;
 
-import dev.rosewood.rosegarden.command.argument.ArgumentHandlers;
 import dev.rosewood.rosegarden.command.framework.ArgumentsDefinition;
 import dev.rosewood.rosegarden.command.framework.CommandContext;
 import dev.rosewood.rosegarden.command.framework.CommandInfo;
@@ -26,12 +25,14 @@ public class BroadcastCommand extends BasePointsCommand {
                 return;
             }
 
-            int points = this.api.look(player.getFirst());
-            for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
-                this.localeManager.sendCommandMessage(onlinePlayer, "command-broadcast-message", StringPlaceholders.builder("player", player.getSecond())
-                        .add("amount", PointsUtils.formatPoints(points))
-                        .add("currency", this.localeManager.getCurrencyName(points)).build());
-            }
+            java.util.UUID uuid = player.getFirst();
+            this.wallet(context.getSender(), () -> this.readBalance(uuid), points -> {
+                for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
+                    this.localeManager.sendCommandMessage(onlinePlayer, "command-broadcast-message", StringPlaceholders.builder("player", player.getSecond())
+                            .add("amount", PointsUtils.formatPoints(points))
+                            .add("currency", this.localeManager.getCurrencyName(points)).build());
+                }
+            });
         });
     }
 

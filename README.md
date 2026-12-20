@@ -1,14 +1,57 @@
-![](https://imgur.com/TFTzDud.png)
+# ANDLINE PlayerPoints
 
-PlayerPoints is a plugin that allows management of a primary or secondary economy based around a point system. This is a continuation of the original PlayerPoints plugin by Blackixx which can be found [here](https://github.com/Mitsugaru/PlayerPoints).
+Форк [PlayerPoints 3.3.0](https://github.com/Rosewood-Development/PlayerPoints/tree/c88162a69d98ee8714fd85a61c0d51faa6c74e2c) для ANDLINE, декабрь 2026. Оригинальные авторы — Esophose и Black_ixx. Лицензия [GPL-3.0](LICENSE). Изменения находятся в ветке `main`.
 
-### Documentation
-Any and all information you need for the plugin should already be included [in our Wiki](https://github.com/Rosewood-Development/PlayerPoints/wiki)!
+Внутреннее имя плагина остаётся `PlayerPoints`. Сохранены основной класс, путь к конфигурации, PlayerPointsAPI, события, права, команды, Vault, Treasury и PlaceholderAPI. Справка `/points help` и `/points version` указывают авторство форка.
 
-### Support
-If there's anything we left out, you have a question, you want to report a bug, or anything else, please [join our Discord server](https://discord.gg/MgUsTBK).  We offer any and all support in our server.
+## Единый баланс
 
-### Server Compatibility
-PlayerPoints is compatible with [Spigot](https://www.spigotmc.org/) and any forks.  We recommend using [Paper](https://papermc.io/) to run your server.  CraftBukkit servers will not be supported.
+* Сайт, лаунчер и игровые серверы работают с балансом `users.souls`. Поиск по имени использует `users.name` и возвращает сохранённый `users.uuid`. Для поиска без учёта регистра у поля name должна быть сортировка с суффиксом `_ci`. Неоднозначные имена отклоняются. Операции по UUID никогда не вычисляют другой UUID из ника.
+* Аккаунты сайта и игры с разными UUID плагин автоматически не объединяет. Записи без известного UUID создать или пополнить через плагин нельзя. Аккаунты создаёт сайт. Для отсутствующего баланса старый числовой метод `look` возвращает 0, изменения возвращают false.
+* При изменениях InnoDB блокирует строки до завершения транзакции. Перевод блокирует оба UUID в постоянном порядке. Отмена любого из событий, нехватка средств, переполнение или ошибка второй записи отменяет перевод. Максимум — 2 147 483 647 душ. На сайте и в игре используйте только целые значения.
+* Команды выполняют запросы к кошельку в фоне. Совместимый Java API синхронный и может ждать ответа БД. Учитывайте асинхронный режим событий. Для частых обращений табло есть кратковременный кеш только для отображения. Общий баланс всегда читается из базы. Рейтинг плейсхолдеров обновляется с интервалом из настроек PlayerPoints.
+* Записи через JDBC не запускают обработчики Eloquent. На открытой странице сайта изменение из игры появится при следующем чтении баланса. Форк не отправляет отдельный push в Socket.IO.
+* Прежние схемы SQLite, импорт, конвертация и автоматическая выдача стартового баланса отключены, включая возможность массовой замены кошельков при импорте. Команды импорта показывают пояснение. Экспорт сохранён. Команда `/points giveall <число> *` затрагивает все аккаунты с UUID на сайте.
 
-We support Minecraft versions 1.8.8 and newer.
+## Установка на Paper
+
+1. Приостановите покупки, награды, игровые переводы и фоновые выдачи. Остановите все серверы со старым PlayerPoints штатно, чтобы они сохранили свои очереди. Сохраните резервную копию базы, прежний JAR и конфигурацию.
+2. Выполните [проверку перед переходом](tools/check-before-switch.sql) в базе сайта. Запросы только читают данные. Сверьте отличающиеся суммы и незавершённые выдачи с историей операций. Отдельно сохраните строки без совпадения по UUID. Не суммируйте два старых баланса автоматически. После переключения доступна сумма из `users.souls`. Записи старых таблиц останутся в архиве и сами в игру не перенесутся.
+3. На сайте задайте `SOULS_LARAVEL_AUTHORITY=true`, обновите кеш настроек Laravel и перезапустите долгоживущие процессы. На каждом Paper с AndlineAgent задайте переменную окружения `ANDLINE_SOULS_LARAVEL_AUTHORITY=true` до запуска. Это отключает повторную выдачу уже оплаченных на сайте душ через Agent. Проверьте также сторонние команды выдачи в магазине.
+4. Замените оригинальный JAR на JAR из раздела Releases во всех связанных серверах. В папке plugins должна остаться одна реализация PlayerPoints. Оставьте существующий `plugins/PlayerPoints/config.yml`, проверьте параметры `mysql-settings` ниже. Если переменные окружения меняются в Pterodactyl, убедитесь, что они попадают в окружение процесса Java.
+5. Сначала запустите один тестовый сервер и проверьте `/points version`, `/points help`, `/points me`, `/points look <ник>`, начисление и перевод между тестовыми аккаунтами. Сверьте итог на сайте. После запуска остальных серверов проверьте одну тестовую покупку на отсутствие удвоения. Затем возобновите покупки и выдачи.
+
+Пример для существующей конфигурации. Укажите адрес, доступный из контейнера. Используйте защищённую сеть и отдельную учётную запись БД для каждого игрового сервера.
+
+```yaml
+mysql-settings:
+  enabled: true
+  hostname: "db.example.net"
+  port: 3306
+  database-name: "andline_site"
+  user-name: "andline_wallet"
+  user-password: "<пароль отдельного пользователя>"
+  use-ssl: true
+  connection-pool-size: 4
+bungeecord-send-updates: false
+```
+
+Достаточно столбцовых прав `SELECT (uuid, name, souls)` и `UPDATE (souls)` на `andline_site.users`. Не выдавайте доступ к паролям, ключам, правам администратора или другим таблицам. Любой сервер с правом изменения souls сможет менять баланс всей сети. Таблица должна быть InnoDB с отдельным уникальным индексом на uuid. Плагин проверяет схему и доступ на старте. Доступ к старым таблицам не нужен.
+
+При откате снова остановите операции и сохраните текущую базу. Перед возвратом оригинального плагина сверьте изменения после переключения и перенесите подтверждённые балансы в старое хранилище. Старый снимок уже устарел.
+
+## Сборка и тестирование
+
+Обычная сборка исходников — `bash gradlew shadowJar` при доступности репозиториев зависимостей upstream. Для релиза предусмотрен также вариант без старых репозиториев Gradle. Требуется полный git clone с коммитом c88162a, Python 3 и JDK 21. Скрипт проверяет SHA-512 официального JAR 3.3.0 из Modrinth, компилирует изменённые классы с Java 8 bytecode и собирает их с неизменёнными классами и библиотеками оригинала. Путь до готового JAR выводится в конце.
+
+```bash
+# PP_CP — classpath Paper API 1.21.4 с зависимостями, Guava, JetBrains annotations,
+# PlaceholderAPI 2.11.6, Vault 1.7.3 и treasury-api 1.2.1.
+python3 tools/build-fork.py
+python3 tools/verify-api.py build/PlayerPoints-3.3.0.jar build/libs/AndlinePlayerPoints-3.3.0-andline.1.jar
+# PP_TEST_CP — тот же classpath с Mockito 5.15.2 и зависимостями, SLF4J и MySQL Connector/J 9.1.0.
+# MARIADB_HOME — префикс установки MariaDB, по умолчанию /usr.
+bash tools/test-wallet.sh
+```
+
+Тест создаёт отдельную MariaDB с синтетическими игроками под build, проверяет собранный JAR через API, использует имитации Bukkit и останавливает тестовую базу при выходе. Не используйте для теста рабочую БД.

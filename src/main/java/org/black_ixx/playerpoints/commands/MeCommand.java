@@ -20,10 +20,12 @@ public class MeCommand extends BasePointsCommand {
     public void execute(CommandContext context) {
         CommandSender sender = context.getSender();
         LocaleManager localeManager = this.rosePlugin.getManager(LocaleManager.class);
-        int amount = this.api.look(((Player) sender).getUniqueId());
-        localeManager.sendCommandMessage(sender, "command-me-success", StringPlaceholders.builder("amount", PointsUtils.formatPoints(amount))
-                .add("currency", localeManager.getCurrencyName(amount))
-                .build());
+        java.util.UUID uuid = ((Player) sender).getUniqueId();
+        this.wallet(sender, () -> this.readBalance(uuid), amount -> {
+            localeManager.sendCommandMessage(sender, "command-me-success", StringPlaceholders.builder("amount", PointsUtils.formatPoints(amount))
+                    .add("currency", localeManager.getCurrencyName(amount))
+                    .build());
+        });
     }
 
     @Override
